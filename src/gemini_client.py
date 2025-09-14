@@ -55,6 +55,7 @@ INTELLIGENT WEBSITE SELECTION:
 - For bookings: use popular booking platforms
 - For social: use relevant social media platforms
 - Always choose well-known, reliable websites
+- Try to use websites that do not use Captcha (duckduckgo instead of google for example)
 
 TASK BREAKDOWN INTELLIGENCE - COMPLETE THE FULL USER JOURNEY:
 1. ANALYZE the user intent - what is the END GOAL they want to achieve?
