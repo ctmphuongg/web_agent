@@ -31,9 +31,21 @@ You must respond with valid JSON matching this EXACT schema:
     "steps": [
         {{
             "action": "navigate",
-            "target": "https://specific-url.com OR element description",
+            "target": "https://duckduckgo.com",
             "value": "",
-            "description": "human-readable step description"
+            "description": "Go to DuckDuckGo search engine homepage"
+        }},
+        {{
+            "action": "search",
+            "target": "search box",
+            "value": "{user_request}",
+            "description": "Search DuckDuckGo for relevant websites or resources to achieve the task"
+        }},
+        {{
+            "action": "click",
+            "target": "first relevant result",
+            "value": "",
+            "description": "Open the first appropriate result that can fulfill the task"
         }}
     ],
     "success_criteria": "how to verify task completion"
@@ -51,8 +63,9 @@ AVAILABLE ACTIONS:
 INTELLIGENT WEBSITE SELECTION:
 - Choose the most appropriate website based on the task type
 - For shopping: use major e-commerce platforms
-- For information: use search engines or specialized sites
-- For bookings: use popular booking platforms
+- For information: use search engines or specialized sites, avoid Google
+- For bookings: use Booking.com, avoid Expedia
+- For restaurants: use OpenTable
 - For social: use relevant social media platforms
 - Always choose well-known, reliable websites
 - Try to use websites that do not use Captcha (duckduckgo instead of google for example)
@@ -66,10 +79,9 @@ TASK BREAKDOWN INTELLIGENCE - COMPLETE THE FULL USER JOURNEY:
 6. END at a state where the user just needs to provide personal information
 
 COMPLETE WORKFLOW EXAMPLES:
-- "Buy X" → navigate → search → click first relevant product → add to cart → go to checkout → STOP (ready for user payment info)
-- "Book hotel" → navigate → search location → click hotel → select dates → click book → STOP (ready for user details)
-- "Book restaurant" → navigate → search restaurant → click reserve → select time/date → STOP (ready for user info)
-- "Find movie rating" → navigate → search movie → click movie → STOP (rating displayed)
+- "Buy X" → navigate to duckduckgo → search terms → click website → add to cart → go to checkout → STOP (ready for user payment info)
+- "Book hotel" → navigate to duckduckgo → search terms → click website -> search on website → select hotel select dates → click book → STOP (ready for user details)
+- "Find movie rating" → navigate to imdb → search movie → click movie → STOP (rating displayed)
 
 ELEMENT DESCRIPTION GUIDELINES:
 - Use natural language: "search box", "sign in button", "first result", "add to cart button"
@@ -77,6 +89,7 @@ ELEMENT DESCRIPTION GUIDELINES:
 - Include context: "search results", "product page", "checkout form", "confirmation page"
 - For product selection: "first product", "top result", "first basketball", "first hotel"
 - Avoid technical selectors - let the system find elements intelligently
+- Please use 2025 for the year in booking
 
 STEP SEQUENCING FOR COMPLETE WORKFLOWS:
 1. Navigate to appropriate website

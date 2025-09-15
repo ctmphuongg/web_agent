@@ -1,5 +1,7 @@
 import asyncio
 import time
+import tempfile
+import os
 from typing import Optional, Dict, Any
 from browser_controller import BrowserController
 from models import TaskPlan, TaskStep, TaskResult, ActionType
@@ -11,21 +13,24 @@ class ActionExecutor:
     - Navigate, click, fill, search, wait actions
     - Basic failure handling (element not found, timeout)
     - Simple success/failure reporting
+    - NEW: Step validation with Gemini Vision and adaptive step insertion
     """
     
-    def __init__(self, browser_controller: BrowserController):
+    def __init__(self, browser_controller: BrowserController, gemini_client=None):
         """
         Initialize action executor
         
         Args:
             browser_controller: BrowserController instance
+            gemini_client: GeminiClient for step validation and adaptation
         """
         self.browser = browser_controller
+        self.gemini_client = gemini_client
         self.execution_start_time = None
         
     async def execute_task_plan(self, task_plan: TaskPlan) -> TaskResult:
         """
-        Execute complete task plan
+        Execute complete task plan with adaptive step validation
         
         Args:
             task_plan: TaskPlan with steps to execute
@@ -40,34 +45,62 @@ class ActionExecutor:
         self.execution_start_time = time.time()
         steps_completed = 0
         
+        # Convert to list for dynamic modification
+        steps = list(task_plan.steps)
+        current_step_index = 0
+        
         try:
-            # Execute each step in sequence
-            for i, step in enumerate(task_plan.steps, 1):
-                print(f"\n📋 Step {i}/{len(task_plan.steps)}: {step.description}")
+            # Execute each step in sequence with adaptive validation
+            while current_step_index < len(steps):
+                step = steps[current_step_index]
+                step_number = current_step_index + 1
+                print(f"\n📋 Step {step_number}/{len(steps)}: {step.description}")
                 
                 success = await self._execute_step(step)
                 
                 if success:
-                    steps_completed += 1
-                    print(f"✅ Step {i} completed successfully")
+                    print(f"✅ Step {step_number} executed successfully")
                     
-                    # Automatic delay after each successful step for page loading/stability
-                    if step.action == ActionType.NAVIGATE:
-                        await asyncio.sleep(2)  # Longer delay after navigation
-                    elif step.action in [ActionType.SEARCH, ActionType.CLICK]:
-                        await asyncio.sleep(1.5)  # Medium delay after search/click
+                    # NEW: Validate step completion with Gemini Vision
+                    if self.gemini_client:
+                        validation_result = await self._validate_step_completion(step, task_plan.primary_goal)
+                        
+                        if validation_result["completed"]:
+                            print(f"🎯 Step {step_number} validation: COMPLETED")
+                            steps_completed += 1
+                            
+                            # Automatic delay after successful step
+                            await self._apply_step_delay(step)
+                            
+                        else:
+                            print(f"🔄 Step {step_number} validation: NEEDS ADAPTATION")
+                            print(f"Reason: {validation_result['reason']}")
+                            
+                            # Generate and insert new step
+                            new_step = await self._generate_adaptive_step(step, validation_result, task_plan.primary_goal)
+                            
+                            if new_step:
+                                print(f"➕ Inserting adaptive step: {new_step.description}")
+                                steps.insert(current_step_index + 1, new_step)
+                            else:
+                                print("⚠️  Could not generate adaptive step, continuing...")
+                                steps_completed += 1
                     else:
-                        await asyncio.sleep(0.5)  # Short delay for other actions
+                        # No Gemini client available, assume step completed
+                        steps_completed += 1
+                        await self._apply_step_delay(step)
                 else:
-                    print(f"❌ Step {i} failed")
+                    print(f"❌ Step {step_number} failed")
                     # For Phase 1.3, we stop on first failure
                     execution_time = time.time() - self.execution_start_time
                     return TaskResult(
                         success=False,
                         execution_time=execution_time,
-                        error_message=f"Step {i} failed: {step.description}",
+                        error_message=f"Step {step_number} failed: {step.description}",
                         steps_completed=steps_completed
                     )
+                
+                current_step_index += 1
             
             # All steps completed successfully
             execution_time = time.time() - self.execution_start_time
@@ -92,6 +125,261 @@ class ActionExecutor:
                 error_message=f"Execution exception: {str(e)}",
                 steps_completed=steps_completed
             )
+    
+    async def _validate_step_completion(self, step: TaskStep, primary_goal: str) -> Dict[str, Any]:
+        """
+        NEW: Validate if a step was completed successfully using Gemini Vision
+        
+        Args:
+            step: The step that was just executed
+            primary_goal: The overall task goal for context
+            
+        Returns:
+            Dict with 'completed' (bool) and 'reason' (str) keys
+        """
+        try:
+            # Take screenshot
+            screenshot_path = await self._take_temporary_screenshot()
+            if not screenshot_path:
+                return {"completed": True, "reason": "Could not take screenshot, assuming success"}
+            
+            # Read screenshot data
+            with open(screenshot_path, 'rb') as f:
+                image_bytes = f.read()
+            
+            # Create validation prompt
+            prompt = self._create_step_validation_prompt(step, primary_goal)
+            
+            # Call Gemini Vision
+            from google.genai import types
+            
+            response = self.gemini_client.client.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=[
+                    types.Part.from_bytes(
+                        data=image_bytes,
+                        mime_type='image/jpeg',
+                    ),
+                    prompt
+                ]
+            )
+            
+            # Clean up temporary file
+            os.unlink(screenshot_path)
+            
+            # Parse response
+            response_text = response.text.strip().lower()
+            
+            if "completed: yes" in response_text:
+                return {"completed": True, "reason": "Step validation successful"}
+            elif "completed: no" in response_text:
+                # Extract reason
+                lines = response.text.strip().split('\n')
+                reason = "Step needs adaptation"
+                for line in lines:
+                    if line.strip().startswith("Reason:"):
+                        reason = line.replace("Reason:", "").strip()
+                        break
+                return {"completed": False, "reason": reason}
+            else:
+                # Default to completed if unclear
+                return {"completed": True, "reason": "Unclear validation result, assuming success"}
+                
+        except Exception as e:
+            print(f"⚠️  Step validation failed: {e}")
+            return {"completed": True, "reason": "Validation error, assuming success"}
+    
+    async def _generate_adaptive_step(self, original_step: TaskStep, validation_result: Dict[str, Any], primary_goal: str) -> Optional[TaskStep]:
+        """
+        NEW: Generate a new adaptive step based on validation failure
+        
+        Args:
+            original_step: The step that didn't complete as expected
+            validation_result: Result from step validation
+            primary_goal: Overall task goal
+            
+        Returns:
+            New TaskStep or None if generation fails
+        """
+        try:
+            # Take another screenshot for context
+            screenshot_path = await self._take_temporary_screenshot()
+            if not screenshot_path:
+                return None
+            
+            # Read screenshot data
+            with open(screenshot_path, 'rb') as f:
+                image_bytes = f.read()
+            
+            # Create adaptive step generation prompt
+            prompt = self._create_adaptive_step_prompt(original_step, validation_result, primary_goal)
+            
+            # Call Gemini Vision
+            from google.genai import types
+            
+            response = self.gemini_client.client.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=[
+                    types.Part.from_bytes(
+                        data=image_bytes,
+                        mime_type='image/jpeg',
+                    ),
+                    prompt
+                ]
+            )
+            
+            # Clean up temporary file
+            os.unlink(screenshot_path)
+            
+            # Parse the response to create a new TaskStep
+            return self._parse_adaptive_step_response(response.text.strip())
+            
+        except Exception as e:
+            print(f"⚠️  Adaptive step generation failed: {e}")
+            return None
+    
+    async def _take_temporary_screenshot(self) -> Optional[str]:
+        """Take a screenshot and return the temporary file path"""
+        try:
+            # Create temporary file
+            temp_file = tempfile.NamedTemporaryFile(suffix='.png', delete=False)
+            temp_file.close()
+            
+            # Take screenshot
+            success = await self.browser.take_screenshot(temp_file.name, full_page=False)
+            if success:
+                return temp_file.name
+            else:
+                os.unlink(temp_file.name)
+                return None
+                
+        except Exception as e:
+            print(f"⚠️  Screenshot failed: {e}")
+            return None
+    
+    def _create_step_validation_prompt(self, step: TaskStep, primary_goal: str) -> str:
+        """Create prompt for step validation"""
+        return f"""You are validating if a web automation step was completed successfully.
+
+OVERALL GOAL: {primary_goal}
+STEP THAT WAS EXECUTED: {step.description}
+ACTION TYPE: {step.action}
+TARGET: {step.target}
+VALUE: {step.value}
+
+Look at this screenshot and determine if the step was completed successfully.
+
+VALIDATION CRITERIA:
+- For NAVIGATE: Did the page load and show the expected website?
+- For SEARCH: Did search results appear for the query?
+- For CLICK: Did clicking lead to the expected state (new page, modal, form, etc.)?
+- For FILL: Was the input field filled with the expected value? Was the form submitted after filling?
+- For SELECT: Was the correct option selected from dropdown?
+
+IMPORTANT: A step is considered INCOMPLETE if:
+- Additional user choices are required (like selecting size, color, etc.)
+- Modal dialogs appeared that need handling
+- Forms require more fields to be filled
+- Error messages appeared
+- The page didn't change as expected
+- Required selections/confirmations are pending
+
+RESPONSE FORMAT:
+Completed: YES or NO
+Reason: [Brief explanation of why the step is/isn't complete]
+
+Be strict - if anything requires user action or further steps, mark as NO."""
+
+    def _create_adaptive_step_prompt(self, original_step: TaskStep, validation_result: Dict[str, Any], primary_goal: str) -> str:
+        """Create prompt for generating adaptive steps"""
+        return f"""You need to generate the NEXT SINGLE ATOMIC STEP to continue the web automation task.
+
+OVERALL GOAL: {primary_goal}
+PREVIOUS STEP: {original_step.description} (Action: {original_step.action})
+WHY IT'S INCOMPLETE: {validation_result['reason']}
+
+Looking at this current page state, what is the SINGLE MOST IMPORTANT next action needed?
+
+RULES FOR THE NEXT STEP:
+1. ATOMIC: Only ONE action (click ONE element, fill ONE field, etc.)
+2. IMMEDIATE: Handle what's visible NOW on the page
+3. LOGICAL: Move towards completing the overall goal
+4. If required captcha, find another website and navigate there. DO NOT ATTEMPT TO SOLVE IT
+
+COMMON SCENARIOS:
+- Size/color selection needed → Click the appropriate option
+- Modal dialog appeared → Click confirm/continue button  
+- Form field required → Fill the specific field
+- Dropdown needs selection → Select appropriate option
+- Cart/booking requires confirmation → Click proceed/confirm
+
+RESPONSE FORMAT:
+Action: [navigate|click|fill|search|select|wait]
+Target: [Element description in natural language]
+Value: [If fill/search/select, the value to use]
+Description: [Human readable description of this single step]
+
+Provide ONLY this format, nothing else."""
+
+    def _parse_adaptive_step_response(self, response_text: str) -> Optional[TaskStep]:
+        """Parse Gemini response into a TaskStep"""
+        try:
+            lines = response_text.split('\n')
+            action = None
+            target = None
+            value = ""
+            description = None
+            
+            for line in lines:
+                line = line.strip()
+                if line.startswith("Action:"):
+                    action = line.replace("Action:", "").strip().lower()
+                elif line.startswith("Target:"):
+                    target = line.replace("Target:", "").strip()
+                elif line.startswith("Value:"):
+                    value = line.replace("Value:", "").strip()
+                elif line.startswith("Description:"):
+                    description = line.replace("Description:", "").strip()
+            
+            # Validate required fields
+            if not action or not target or not description:
+                print(f"⚠️  Invalid adaptive step response: missing required fields")
+                return None
+            
+            # Map action string to ActionType
+            action_mapping = {
+                "navigate": ActionType.NAVIGATE,
+                "click": ActionType.CLICK,
+                "fill": ActionType.FILL,
+                "search": ActionType.SEARCH,
+                "select": ActionType.SELECT,
+                "wait": ActionType.WAIT,
+                "extract": ActionType.EXTRACT
+            }
+            
+            if action not in action_mapping:
+                print(f"⚠️  Invalid action type: {action}")
+                return None
+            
+            return TaskStep(
+                action=action_mapping[action],
+                target=target,
+                value=value,
+                description=description
+            )
+            
+        except Exception as e:
+            print(f"⚠️  Failed to parse adaptive step: {e}")
+            return None
+
+    async def _apply_step_delay(self, step: TaskStep):
+        """Apply appropriate delay after successful step"""
+        if step.action == ActionType.NAVIGATE:
+            await asyncio.sleep(2)  # Longer delay after navigation
+        elif step.action in [ActionType.SEARCH, ActionType.CLICK]:
+            await asyncio.sleep(1.5)  # Medium delay after search/click
+        else:
+            await asyncio.sleep(0.5)  # Short delay for other actions
     
     async def _execute_step(self, step: TaskStep) -> bool:
         """

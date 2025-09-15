@@ -155,11 +155,16 @@ AVAILABLE OPTIONS:
 TASK: Select the option number that best matches the target element I need to interact with.
 
 GUIDELINES:
-- Look for elements whose text/description closely matches the target
-- Consider the context to understand what type of interaction is needed
+- Match based on *purpose*, not just literal text. If the target is "Departure date input field" but no input field exists, choose the element that would initiate or select the departure date (e.g., a button labeled with a date).
+- Consider semantic meaning: dates, times, and locations might appear as specific values (e.g., "Sun 09/28") instead of generic labels like "Date" or "Calendar".
+- Use CONTEXT to infer the type of interaction required (e.g., selecting a date vs. entering free text).
 - Prefixes indicate element types: INPUT: (form fields), BUTTON: (clickable buttons), PRODUCT: (product links), NAV: (navigation links)
-- Choose the most specific and relevant match
-- If multiple similar options exist, prefer the cleaner/simpler one
+- Prefer the most *specific* and *directly relevant* match, even if the element type is slightly different from what is requested.
+- If multiple similar options exist, prefer the cleanest/simplest one (least cluttered, most likely primary action).
+
+FALLBACK RULES:
+- If no perfect match exists, choose the element that is most likely to progress the flow toward completing the task.
+- Do NOT leave the answer blank — always return the closest match.
 
 RESPONSE FORMAT: Respond with ONLY the option NUMBER (e.g., "3" or "15"). Do not add explanations.
 
